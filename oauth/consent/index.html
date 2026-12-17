@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Approve access · personal-hub</title>
+<style>
+  body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:420px;margin:48px auto;padding:0 20px;color:#1f2328}
+  h1{font-size:20px;margin:0 0 16px}
+  .card{border:1px solid #d0d7de;border-radius:10px;padding:20px}
+  label{display:block;font-size:14px;margin:12px 0 4px}
+  input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d7de;border-radius:6px;font-size:15px}
+  button{padding:9px 16px;border-radius:6px;border:1px solid #d0d7de;background:#f6f8fa;font-size:15px;cursor:pointer;margin:16px 8px 0 0}
+  button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+  .muted{color:#59636e;font-size:14px}
+  .err{color:#cf222e;font-size:14px;margin-top:12px}
+  code{background:#f6f8fa;padding:1px 4px;border-radius:4px}
+</style>
+</head>
+<body>
+<h1>personal-hub · approve access</h1>
+<div class="card" id="app"><p class="muted">Loading…</p></div>
+<script type="module">
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+// Public by design: project URL + publishable key. No secrets on this page.
+const supabase = createClient(
+  "https://uisdlyvtottjtlrdzede.supabase.co",
+  "sb_publishable_ENE9dQgbPIKtpF4r1hNp1w_IGsebhBd"
+);
+const ALLOWED = "noelhyun@gmail.com";
+const app = document.getElementById("app");
+const authId = new URLSearchParams(location.search).get("authorization_id");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fail = msg => { app.innerHTML = `<p class="err">${esc(msg)}</p>`; };
+
+function showLogin(note) {
+  app.innerHTML = `
+    <p class="muted">Sign in with your personal-hub account.</p>
+    <label for="em">Email</label><input id="em" type="email" value="${ALLOWED}" autocomplete="username">
+    <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password">
+    <button class="primary" id="pwBtn">Sign in</button>
+    <button id="linkBtn">Email me a sign-in link</button>
+    <p class="err" id="msg">${esc(note || "")}</p>`;
+  const msg = document.getElementById("msg");
+  document.getElementById("pwBtn").onclick = async () => {
+    const { error } = await supabase.auth.signInWithPassword({
+      email: document.getElementById("em").value.trim(),
+      password: document.getElementById("pw").value });
+    if (error) { msg.textContent = error.message; return; }
+    run();
+  };
+  document.getElementById("linkBtn").onclick = async () => {
+    const { error } = await supabase.auth.signInWithOtp({
+      email: document.getElementById("em").value.trim(),
+      options: { shouldCreateUser: false, emailRedirectTo: location.href } });
+    msg.textContent = error ? error.message : "Check your email, then open the link in this same browser.";
+  };
+}
+
+async function run() {
+  if (!authId) return fail("No authorization_id in the link. Start again from Claude's connector sign-in.");
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) return showLogin();
+  if ((session.user.email || "").toLowerCase() !== ALLOWED) {
+    await supabase.auth.signOut();
+    return showLogin("Only " + ALLOWED + " can approve access here.");
+  }
+  const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authId);
+  if (error) return fail(error.message);
+  if (!("authorization_id" in data)) { location.href = data.redirect_url; return; } // already consented
+  const client = data.client || {};
+  const scopes = (data.scope || data.scopes || "email");
+  app.innerHTML = `
+    <p><strong>${esc(client.name || client.client_name || "An app")}</strong> wants to use your personal-hub sign-in.</p>
+    <p class="muted">Signed in as ${esc(session.user.email)}<br>
+      Returns to: <code>${esc(data.redirect_uri || client.redirect_uri || "")}</code><br>
+      Scopes: <code>${esc(Array.isArray(scopes) ? scopes.join(" ") : scopes)}</code></p>
+    <p class="muted">Only approve if you just clicked "Connect" in Claude.</p>
+    <button class="primary" id="ok">Approve</button><button id="no">Deny</button>
+    <p class="err" id="msg"></p>`;
+  const decide = async approve => {
+    const fn = approve ? supabase.auth.oauth.approveAuthorization : supabase.auth.oauth.denyAuthorization;
+    const { data: r, error: e } = await fn.call(supabase.auth.oauth, authId);
+    if (e) { document.getElementById("msg").textContent = e.message; return; }
+    location.href = r.redirect_url;
+  };
+  document.getElementById("ok").onclick = () => decide(true);
+  document.getElementById("no").onclick = () => decide(false);
+}
+run().catch(e => fail(e.message || String(e)));
+</script>
+</body>
+</html>
